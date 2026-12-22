@@ -42,7 +42,7 @@ UPSTREAM_OWNER="myobie"
 UPSTREAM_REPO="wxnderlist"
 UPSTREAM_URL="https://github.com/${UPSTREAM_OWNER}/${UPSTREAM_REPO}.git"
 # Gepinnter Upstream-Commit für die Erstinstallation (Stand 2026-12-22).
-PINNED_REF="42613ca9e50b585e1939ad527183bee30c7912eb"
+PINNED_REF="a02522bcff902652dcb5af6e9ad6c2927c524197"
 WX_REF="${WX_REF:-}"              # leer = Install: PINNED_REF, Update: main
 APP_DIR="/opt/wxnderlist"
 DATA_VOLUME="wxnderlist-data"
