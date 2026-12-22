@@ -219,7 +219,40 @@ iOS-„Zum Home-Bildschirm“-Web-Clip, der volle Install-Prompt erst hinter HTT
   Link, env-Datei 0600, systemd-Units, Update inkl. DHCP-IP-Wechsel/Port-Erhalt/Build-Skip/
   Rollback, Status, Uninstall, ERR-Trap, `--debug`).
 - **Lint:** `bash -n` + `shellcheck -S warning` für Installer, Inner-Script und Harness sauber.
-- **Live-Test:** folgt nach Veröffentlichung des Repos (ProxSmartHome, Proxmox VE 9.1.1).
+- **UI-/PWA-Check:** `python3 harness/ui_check.py --base-url … --signin-link …` (Playwright:
+  Sign-in per Einmal-Link, Demo-Liste, Desktop 768–1920 px, Mobile 320–430 px, PWA-Bausteine,
+  Screenshots).
+
+**Live-Pre-Test auf ProxSmartHome (2026-12-22, PVE 9.1.1, Kernel 6.17.2-2-pve, 10.120.1.11):**
+- Installation über das lokale Script per SSH (der veröffentlichte One-Liner folgt nach Anlage
+  des GitHub-Repos `HatchetMan111/Wxnderlist-Proxmox`): `--non-interactive --id 129 --storage local-lvm
+  --cpu 2 --memory 3072 --disk 16 --email admin@example.com` → **Exit 0**
+- CT **129 `wxnderlist`** @ **`http://10.120.1.229:4000`**, Debian 13, 2 vCPU / 3072 MB /
+  16 GB (`local-lvm`, Thin; Reserve-Regel greift auf dem Host, daher explizit), unprivileged,
+  `nesting=1,keyctl=1`, `onboot: 1`; Docker CE im CT; Images `wxnderlist-all-in-one` im
+  All-in-One-Build (Erstbuild ~8 min inkl. Elixir/Rust/Node), `/opt/wxnderlist/wxnderlist.env` 0600
+- `GET /_health` = **200** `OK <commit>`; `GET /sign_in` = **200**; `GET /` = 302; Admin
+  `admin@example.com` angelegt, Einmal-Sign-in-Link funktioniert
+- **Reboot-Test:** `pct reboot 129` → Service wieder `active`, `/_health` 200, IP unverändert,
+  `onboot: 1`; Docker-Volume + Admin erhalten
+- **Update-Test:** `--update` holt Upstream `main` (neuer Commit `a02522b`), baut die Images mit
+  Docker-Cache in ~90 s neu, schaltet `current`/`previous` mit Rollback-Schutz um, startet neu →
+  `/_health` 200 `OK a02522b`; `wxnderlist.env`-Hash vorher/nachher identisch, Admin und Daten
+  erhalten; nur `current` + `previous` bleiben liegen
+- **Backup:** `pct exec 129 -- /opt/wxnderlist/backup.sh` → `/opt/wxnderlist/backups/wx-2026-12-22-210515`
+  (Datenbank-Dump + Dateien); `wxnderlist-backup.timer` enabled (täglich 03:00, 14 Stück)
+- **Status:** `--status` → Service aktiv, Container `running / health=healthy`, Version, HTTP 200,
+  letztes Backup
+- **UI/PWA (Playwright, Live-Instanz):** Sign-in + Demo-Liste „Welcome“ mit To-dos angelegt; kein
+  horizontales Scrollen bei Desktop 768/1024/1280/1440/1920 px und Mobile 320/360/375/390/414/430 px
+  (`scrollWidth == innerWidth`, 0 überlaufende sichtbare Elemente); keine Console-Errors, keine
+  4xx/5xx-Requests; sichtbare Text-Inputs auf Mobile ≥ 16 px; Manifest `/manifest.webmanifest`
+  200 (`name`, `short_name`, `start_url`, `display: standalone`, `theme_color`, `background_color`),
+  Icons 192/512/maskable 512 + `apple-touch-icon` 180×180 alle 200; **kein Service Worker**
+  upstream (`sw.js` 404) → im LAN-HTTP nur Manifest/Icons/Web-Clip, voller Install-Prompt erst
+  mit HTTPS
+- Vorschaubilder: `docs/preview.png` (1440×900) und `docs/preview-mobile.png` (390×844) aus der
+  echten Live-UI mit Demo-Daten
 
 ## Kredit
 
