@@ -1086,7 +1086,7 @@ verify_installation() {
 
 # ── Zusammenfassung ─────────────────────────────────────────────────────────
 print_summary() {
-  local ct_id=$1
+  local ct_id=$1 mode="${2:-install}"
   local ip eff_port version short_sha admin_out="" admin_link=""
   ip=$(resolve_ct_ip "$ct_id" 2>/dev/null || true)
   [[ -n "$ip" ]] || ip="<IP>"
@@ -1127,6 +1127,12 @@ print_summary() {
     echo ""
   elif [[ -n "$ADMIN_EMAIL" ]]; then
     warn "Admin-Anlage lieferte keinen Link – manuell: pct exec ${ct_id} -- docker exec wxnderlist /app/people add ${ADMIN_EMAIL} --admin"
+    echo ""
+  elif [[ "$mode" == "update" ]]; then
+    echo -e "  ${CYAN}Personen & Sign-in-Links:${NC}"
+    echo "    pct exec ${ct_id} -- docker exec wxnderlist /app/people list"
+    echo "    pct exec ${ct_id} -- docker exec wxnderlist /app/people link du@example.com"
+    echo "    pct exec ${ct_id} -- docker exec wxnderlist /app/people add neu@example.com --name \"Neu\""
     echo ""
   else
     echo -e "  ${CYAN}Ersten Admin anlegen (Pflicht – es gibt keine Selbstregistrierung):${NC}"
@@ -1309,7 +1315,7 @@ do_install() {
   eff_ref="${WX_REF:-$PINNED_REF}"
   run_inner_setup "$CT_ID" install "$eff_ref"
   verify_installation "$CT_ID" "$CT_IP_ADDR" "$UI_PORT"
-  print_summary "$CT_ID"
+  print_summary "$CT_ID" install
   ok "Installation abgeschlossen. Log: ${LOG_FILE}"
 }
 
@@ -1340,7 +1346,7 @@ do_update() {
   eff_ref="${WX_REF:-main}"
   run_inner_setup "$CT_ID" update "$eff_ref"
   verify_installation "$CT_ID" "$CT_IP_ADDR" "$UI_PORT"
-  print_summary "$CT_ID"
+  print_summary "$CT_ID" update
   ok "Update abgeschlossen – Daten, Admin und Konfiguration blieben erhalten. Log: ${LOG_FILE}"
 }
 

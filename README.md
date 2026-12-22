@@ -1,0 +1,228 @@
+# 📝 Wxnderlist – Proxmox-Installer
+
+Ein-Klick-Installer für [Wxnderlist](https://github.com/myobie/wxnderlist) (MIT) auf Proxmox VE –
+im Stil der [Proxmox VE Community Scripts](https://community-scripts.github.io/ProxmoxVE/).
+
+**Wxnderlist** ist eine Self-Hosted-Listen-App („Make and share lists“): Listen und To-dos,
+gemeinsam nutzbar über die Web-App, iPhone-/iPad-/Mac-Apps, die CLI `wx` und einen
+**MCP-Server** für Claude, ChatGPT & Co. Der Server ist in **Elixir/Phoenix** geschrieben,
+nutzt **PostgreSQL 17** und Dateispeicher. Selbst gehostet gibt es **keine Selbstregistrierung**:
+Ein Admin legt Personen an und erzeugt Einmal-Sign-in-Links.
+
+![Vorschaubild der Web-UI von Wxnderlist](docs/preview.png)
+
+## Installation (Einzeiler, auf dem Proxmox-Host als root)
+
+```bash
+bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Wxnderlist-Proxmox/main/install/wxnderlist.sh)"
+```
+
+Mit Optionen (direkt hinter dem schließenden Anführungszeichen):
+
+```bash
+... " --email du@example.com                              # ersten Admin anlegen, zeigt Sign-in-Link
+... " --id 150 --port 4000 --memory 4096 --disk 16
+... " --ip 192.168.1.50/24 --gateway 192.168.1.1         # statische IP statt DHCP
+... " --host wx.example.com                               # öffentlicher Host (Domain/Proxy)
+... " --storage local-lvm                                # Storage explizit wählen
+```
+
+Was das Script tut:
+
+- erstellt einen **unprivilegierten LXC** (Debian 13, Default: **4 vCPU, 4 GB RAM, 16 GB Disk**,
+  Hostname `wxnderlist`, `nesting=1,keyctl=1`, `onboot=1`, nächste freie CT-ID)
+- installiert **Docker CE** im Container (Fallback: Debian `docker.io`; bei LXC-Overlay-Problemen
+  automatisch `vfs`)
+- holt den Upstream-Quellcode (gepinnt auf den getesteten Commit) nach `/opt/wxnderlist/src`
+  und baut die **offiziellen Docker-Images** aus dem Upstream-`Dockerfile` + `all-in-one/Dockerfile`
+  (Elixir-Release + PostgreSQL 17 + lokaler Dateispeicher in **einem** Container)
+- startet den Container `wxnderlist` per **systemd** (`Restart=always`, Port `4000`,
+  Docker-Volume `wxnderlist-data` für `/data`, Backup-Verzeichnis `/opt/wxnderlist/backups`)
+- legt die Konfiguration in `/opt/wxnderlist/wxnderlist.env` ab (`WX_HOST=<CT-IP>`, `WX_PORT=4000`,
+  `chmod 600`) – weitere optionale Upstream-Einstellungen (SMTP, Hosts, …) können dort ergänzt werden
+- richtet ein **tägliches Backup** (03:00, 14 Stück, Datenbank + Dateien) per systemd-Timer ein
+- legt optional per `--email` den ersten Admin an und zeigt dessen **Einmal-Sign-in-Link**
+  (2 Tage gültig, einmal nutzbar); ohne `--email` wird der Befehl dafür ausgegeben
+- verifiziert: `systemctl is-active wxnderlist`, `GET /_health` = 200 (mit Commit-SHA),
+  `GET /sign_in` = 200, Erreichbarkeit vom Proxmox-Host
+
+> **Erster Build dauert ca. 10–20 Minuten** (Elixir, Rust-NIF, Node-Assets, Tailwind).
+> Danach ist der CT sofort startklar; Updates bauen nur bei neuem Upstream-Commit.
+
+### Ressourcen
+
+| Lastprofil | vCPU | RAM | Disk |
+|---|---|---|---|
+| Build (einmalig, Standard) | 4 | 4096 MB | 16 GB |
+| Build auf knappem Host (`--cpu 2 --memory 3072`) | 2 | 3072 MB | 16 GB |
+| Laufzeit (wenige Personen, Listen) | 1–2 | 1024–2048 MB | 8–16 GB |
+
+Der Default ist auf den einmaligen Docker-Build ausgelegt (Rust-NIF + Elixir-Release).
+Im Betrieb reicht deutlich weniger; `--memory/--cpu` lassen sich beim Install setzen.
+**Storage:** Thin-Pools (`lvmthin`) werden nur mit Reserve (25 %, min. 5 GB) automatisch gewählt;
+ist der Thin-Pool zu voll, wählt der Installer `dir`/`lvm` – reicht nirgends genug Platz, bricht er
+**vor** `pct create` ab. Auf dicht belegten Hosts (z. B. ProxSmartHome mit >84 % belegtem Thin-Pool)
+`--storage local-lvm` explizit angeben: Thin belegt nur den tatsächlich geschriebenen Platz.
+
+### Optionen
+
+| Option | Bedeutung |
+|---|---|
+| `--id <N>` | Container-ID (Default: nächste freie ID) |
+| `--port <N>` | Web-Port im Container (Default: `4000`) |
+| `--email <adresse>` | Ersten Admin anlegen und Sign-in-Link anzeigen |
+| `--host <name>` | Öffentlicher Hostname (Default: CT-IP; z. B. Domain hinter Reverse-Proxy) |
+| `--ref <git-ref>` | Upstream-Commit/Tag (Default: gepinnter Stand; bei `--update`: `main`) |
+| `--cpu <N>`, `--memory <MB>`, `--disk <GB>`, `--swap <MB>` | LXC-Ressourcen |
+| `--ip <IP/CIDR>`, `--gateway <IP>` | Statische IP statt DHCP |
+| `--storage <name>`, `--template-storage <name>` | Storage explizit wählen |
+| `--password <pw>`, `--sshkey <datei\|url>` | CT-Root-Passwort / SSH-Public-Key |
+| `--update` | Quellcode + Images neu bauen, Neustart (Daten, Admin, Konfiguration bleiben) |
+| `--status` | Zustand, Version, Container-Health, HTTP-Check, letztes Backup |
+| `--uninstall [--yes]` | Container inkl. Daten löschen |
+| `--force` | Bestehenden `wxnderlist`-CT zerstören und neu anlegen |
+| `--non-interactive`, `--yes`, `--debug`, `--help` | Automation / Trace / Hilfe |
+
+## Nach der Installation
+
+Am Ende zeigt die Summary:
+
+- **Web-URL:** `http://<CT-IP>:4000` (bei `--host` die Domain)
+- **Admin-Sign-in-Link**, falls `--email` gesetzt war
+- CT-ID, Version (Commit), ggf. Root-Passwort, Verwaltungsbefehle
+
+**Wichtig:** Auf einem Self-Hosted-Server kann sich niemand selbst registrieren. Der erste Admin
+muss über den Installer (`--email`) oder im Container angelegt werden:
+
+```bash
+# auf dem Proxmox-Host:
+pct exec <CT-ID> -- docker exec wxnderlist /app/people add du@example.com --admin
+# weitere Personen anlegen:
+pct exec <CT-ID> -- docker exec wxnderlist /app/people add ann@example.com --name "Ann"
+# neuen Sign-in-Link erzeugen / Personen verwalten:
+pct exec <CT-ID> -- docker exec wxnderlist /app/people link du@example.com
+pct exec <CT-ID> -- docker exec wxnderlist /app/people list
+```
+
+Der Link ist **2 Tage gültig und einmal nutzbar**. Im Web gibt es unter **Settings ▸ People**
+(als Admin) dieselben Funktionen inkl. Einladen, Admin/Mitglied, Abmelden, Entfernen.
+
+**Apps & CLI verbinden:**
+
+- iPhone/iPad/Mac: **„Use another server…“** wählen und `http://<CT-IP>:4000` eintragen;
+  oder den Sign-in-Link auf dem Gerät öffnen.
+- CLI `wx` (Linux/macOS): `wx login --link "<sign-in-link>"` (Binary:
+  `https://github.com/myobie/wxnderlist/releases/latest`).
+- MCP für AI-Assistenten: `http://<CT-IP>:4000/mcp` (siehe Upstream
+  [docs/mcp-oauth.md](https://github.com/myobie/wxnderlist/blob/main/docs/mcp-oauth.md);
+  Web-Clients von außen brauchen HTTPS).
+
+**E-Mail (optional):** Ohne SMTP werden Sign-in-Codes nicht gemailt – Einmal-Links aus
+Settings ▸ People / CLI funktionieren trotzdem. Für E-Mail-Logins in
+`/opt/wxnderlist/wxnderlist.env` ergänzen (z. B. `MAIL_FROM`, `SMTP_HOST`, `SMTP_USERNAME`,
+`SMTP_PASSWORD`), danach:
+
+```bash
+pct exec <CT-ID> -- systemctl restart wxnderlist
+```
+
+## Verwaltung (auf dem Proxmox-Host)
+
+```bash
+# Status (Service, Container-Health, Version, HTTP, letztes Backup)
+bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/Wxnderlist-Proxmox/main/install/wxnderlist.sh)" --status
+
+# Update: holt Upstream main, baut neue Images, tauscht mit Rollback-Schutz
+… " --update
+
+# Update mit Admin-Link (z. B. erneut anzeigen)
+… " --update --email du@example.com
+
+# Deinstallieren (Container + Daten weg; vorher Rückfrage, mit --yes ohne)
+… " --uninstall --yes
+```
+
+Im Container:
+
+- **Daten:** Docker-Volume `wxnderlist-data` → `/data` (PostgreSQL, Dateien, `secret_key_base`).
+  Ein `--update` lässt das Volume unangetastet; die App macht vor Datenbank-Änderungen
+  automatisch eine Sicherung in `/data/backups` (`before-update-…`, die letzte).
+- **Backups:** systemd-Timer `wxnderlist-backup.timer` täglich 03:00 →
+  `/opt/wxnderlist/backups/wx-YYYY-MM-DD-HHMMSS` (Datenbank-Dump + Dateien, 14 neueste).
+  Manuell: `pct exec <CT-ID> -- /opt/wxnderlist/backup.sh`.
+  **Aufbewahrung:** Backups enthalten alle Listen, Dateien und den Server-Schlüssel – vertraulich
+  behandeln und regelmäßig auf ein anderes Gerät kopieren. Restore-Anleitung:
+  [Upstream docs/self-hosting.md](https://github.com/myobie/wxnderlist/blob/main/docs/self-hosting.md)
+  (Abschnitt „In one container“, Restoring mit `/import`).
+- **Logs:** `pct exec <CT-ID> -- journalctl -u wxnderlist -n 100` bzw.
+  `pct exec <CT-ID> -- docker logs --tail 100 wxnderlist`.
+- **Konfiguration:** `/opt/wxnderlist/wxnderlist.env` (`chmod 600`), Service:
+  `/etc/systemd/system/wxnderlist.service`, Startskript `/opt/wxnderlist/run.sh`.
+
+## HTTPS & Reverse-Proxy
+
+LAN-Betrieb über `http://<CT-IP>:4000` funktioniert vollständig (Web, Apps, CLI). Für
+**HTTPS** (notwendig u. a. für MCP-Web-Clients, sichere Cookies und PWA-Installierbarkeit)
+empfiehlt Upstream einen Reverse-Proxy (nginx/Caddy) oder Tailscale/Cloudflare Tunnel:
+**[Upstream docs/self-hosting.md – Reaching it over HTTPS](https://github.com/myobie/wxnderlist/blob/main/docs/self-hosting.md#reaching-it-over-https).
+Dabei in `/opt/wxnderlist/wxnderlist.env` z. B. setzen:
+
+```ini
+WX_HOST=wx.example.com
+WX_SCHEME=https
+WX_PORT=443
+WX_OTHER_HOSTS=<CT-IP>          # optional, falls direkter LAN-Zugriff bleiben soll
+```
+
+und den Container auf `127.0.0.1` binden/Proxy davorsetzen (die systemd-Unit startet
+`docker run -p ${WX_PORT}:4000`; für den Proxy die Portfreigabe anpassen). Details und
+Header (`Host`, `X-Real-IP`, WebSockets) stehen in der Upstream-Doku.
+
+## PWA & Mobile
+
+Upstream liefert Manifest (`/manifest.webmanifest`), Icons (192, 512, maskable 512),
+`apple-touch-icon` und `viewport-fit=cover` mit – die Web-App lässt sich auf dem Homescreen
+ablegen. Einen eigenen **Service Worker** gibt es upstream nicht (kein Offline-Cache).
+Chrome-Install-Prompt und Service-Worker-Funktionen brauchen einen **Secure Context**
+(HTTPS oder `localhost`); über `http://<CT-IP>:4000` funktionieren Manifest/Icons und
+iOS-„Zum Home-Bildschirm“-Web-Clip, der volle Install-Prompt erst hinter HTTPS.
+
+## Bekannte Stolpersteine
+
+| Problem | Ursache | Lösung |
+|---|---|---|
+| Build bricht ab / Exit 137 | RAM zu knapp (Elixir + Rust-NIF + BuildKit) | `--memory 4096` oder mehr, `--cpu 3–4`; `--update` erneut |
+| Build dauert lange | Erster Build kompiliert Elixir-Release + Rust-NIF + Assets (~10–20 min) | normal; `--update` auf denselben Commit überspringt den Build |
+| „Kein Storage hat genug Platz“ | Thin-Pool-Reserve (25 %/min. 5 GB) verletzt, `dir` zu klein | `--storage local-lvm` (Thin belegt nur echten Platz) oder Host aufräumen |
+| Kein Login / „No account“ | Self-Hosted: keine Selbstregistrierung | Admin anlegen (`--email` beim Install oder `people add` siehe oben) |
+| Sign-in-Link ungültig | Link ist einmalig und 2 Tage gültig | neuen Link erzeugen (`people link <email>` oder Settings ▸ People) |
+| Web-UI lädt, aber Aktionen/WebSocket scheitern nach IP-Wechsel | `WX_HOST` pinnt die Adresse; DHCP hat IP geändert | statische IP/DHCP-Reservierung, oder `--update` (setzt `WX_HOST` auf neue IP), ggf. `--host` |
+| Kein E-Mail-Versand | kein SMTP in `.env` | Links aus People/CLI nutzen oder SMTP in `/opt/wxnderlist/wxnderlist.env` ergänzen + `systemctl restart wxnderlist` |
+| `http://` + Chrome-Install-Prompt fehlt | kein Secure Context | HTTPS-Reverse-Proxy/Tunnel verwenden |
+| Docker startet im LXC nicht | overlay2 im unprivilegierten LXC nicht verfügbar | Installer testet automatisch `vfs` als Fallback |
+| CT-IP nach Neustart anders | DHCP | statische IP (`--ip ... --gateway ...`) oder Reservierung im Router |
+
+## Sicherheit
+
+- LXC läuft **unprivilegiert** (`nesting=1,keyctl=1` nur für Docker).
+- Keine Selbstregistrierung; Admin-Links sind **Einmal-Links** mit 2 Tagen Gültigkeit.
+- Keine Passwörter/Keys im Log; `wxnderlist.env` ist `chmod 600`.
+- Port `4000` nur im LAN erreichbar lassen; **niemals** unverschlüsseltes HTTP ins Internet öffnen.
+- Vor Installation/Update ein Backup/Snapshot der bestehenden CTs/VMs bzw. der PVE-Konfiguration
+  anlegen; `--uninstall` löscht den Container samt Daten.
+
+## Tests & Live-Nachweis
+
+- **Mock-Harness:** `bash harness/run.sh` → **244/244 PASS** (Installer-Argumente, `bash -c`-`$0`-
+  Fallback, Storage-Parsing KiB/Bytes/inaktiv/Reserve, Arch-Filter amd64/arm64, VM-ID-Kollision,
+  Template-Download, Docker-CE-Repo/Fallback, vfs-Fallback, BuildKit-Retry, Build-Fehler, Admin-
+  Link, env-Datei 0600, systemd-Units, Update inkl. DHCP-IP-Wechsel/Port-Erhalt/Build-Skip/
+  Rollback, Status, Uninstall, ERR-Trap, `--debug`).
+- **Lint:** `bash -n` + `shellcheck -S warning` für Installer, Inner-Script und Harness sauber.
+- **Live-Test:** folgt nach Veröffentlichung des Repos (ProxSmartHome, Proxmox VE 9.1.1).
+
+## Kredit
+
+Server, Web-App, Apps, CLI und Docker-Images kommen von
+[myobie/wxnderlist](https://github.com/myobie/wxnderlist) (MIT-Lizenz). Dieser Installer
+verpackt den offiziellen All-in-One-Container nur bequem in einen Proxmox-LXC.
