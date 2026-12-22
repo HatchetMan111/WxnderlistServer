@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  🧪 Wxnderlist-Proxmox – Mock-Harness
+#  🧪 WxnderlistServer – Mock-Harness
 #  Testet install/wxnderlist.sh End-to-End gegen gemockte Proxmox-/Docker-Umgebung:
 #   - `unshare -rm` mappt den Harness-User auf root (EUID-Prüfung)
 #   - pct/pvesm/pveam/pvesh/qm/curl/git/docker/systemctl/ip/hostname/getent
@@ -11,7 +11,7 @@
 #  Usage: bash harness/run.sh [-v]   (Exit 0 = alle Cases grün)
 # =============================================================================
 set -u
-SCRIPT="${SCRIPT:-/home/phil/Proxmox-Scripts/Wxnderlist-Proxmox/install/wxnderlist.sh}"
+SCRIPT="${SCRIPT:-/home/phil/Proxmox-Scripts/WxnderlistServer/install/wxnderlist.sh}"
 [[ -f "$SCRIPT" ]] || { echo "✘ Installer nicht gefunden: $SCRIPT"; exit 1; }
 
 MK=$(mktemp -d /tmp/wxnderlist-harness.XXXXXX)
@@ -799,7 +799,7 @@ if ! unshare -rm true 2>/dev/null; then
 fi
 
 echo "════════════════════════════════════════════════════════════"
-echo " 🧪 Wxnderlist-Proxmox Harness – $(date +%H:%M:%S)"
+echo " 🧪 WxnderlistServer Harness – $(date +%H:%M:%S)"
 echo "════════════════════════════════════════════════════════════"
 
 # ════════════════ A. Argumente & Grundlagen ════════════════

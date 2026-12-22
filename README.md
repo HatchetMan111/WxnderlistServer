@@ -14,7 +14,7 @@ Ein Admin legt Personen an und erzeugt Einmal-Sign-in-Links.
 ## Installation (Einzeiler, auf dem Proxmox-Host als root)
 
 ```bash
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Wxnderlist-Proxmox/main/install/wxnderlist.sh)"
+bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WxnderlistServer/main/install/wxnderlist.sh)"
 ```
 
 Mit Optionen (direkt hinter dem schließenden Anführungszeichen):
@@ -130,7 +130,7 @@ pct exec <CT-ID> -- systemctl restart wxnderlist
 
 ```bash
 # Status (Service, Container-Health, Version, HTTP, letztes Backup)
-bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/Wxnderlist-Proxmox/main/install/wxnderlist.sh)" --status
+bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/WxnderlistServer/main/install/wxnderlist.sh)" --status
 
 # Update: holt Upstream main, baut neue Images, tauscht mit Rollback-Schutz
 … " --update
@@ -225,7 +225,7 @@ iOS-„Zum Home-Bildschirm“-Web-Clip, der volle Install-Prompt erst hinter HTT
 
 **Live-Pre-Test auf ProxSmartHome (2026-12-22, PVE 9.1.1, Kernel 6.17.2-2-pve, 10.120.1.11):**
 - Installation über das lokale Script per SSH (der veröffentlichte One-Liner folgt nach Anlage
-  des GitHub-Repos `HatchetMan111/Wxnderlist-Proxmox`): `--non-interactive --id 129 --storage local-lvm
+  des GitHub-Repos `HatchetMan111/WxnderlistServer`): `--non-interactive --id 129 --storage local-lvm
   --cpu 2 --memory 3072 --disk 16 --email admin@example.com` → **Exit 0**
 - CT **129 `wxnderlist`** @ **`http://10.120.1.229:4000`**, Debian 13, 2 vCPU / 3072 MB /
   16 GB (`local-lvm`, Thin; Reserve-Regel greift auf dem Host, daher explizit), unprivileged,

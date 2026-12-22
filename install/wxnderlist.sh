@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  📝 Wxnderlist – Proxmox VE One-Click Installer
-#  https://github.com/HatchetMan111/Wxnderlist-Proxmox
+#  https://github.com/HatchetMan111/WxnderlistServer
 #
 #  Upstream: https://github.com/myobie/wxnderlist (MIT)
 #  "Make and share lists" – Elixir/Phoenix + PostgreSQL 17 + Dateispeicher,
@@ -23,7 +23,7 @@
 #      nach /opt/wxnderlist/backups ein und verifiziert Service + HTTP-UI
 #
 #  Aufruf (auf dem Proxmox-Host, als root):
-#    bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Wxnderlist-Proxmox/main/install/wxnderlist.sh)"
+#    bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WxnderlistServer/main/install/wxnderlist.sh)"
 #
 #  Mit Optionen (direkt hinter dem schließenden Anführungszeichen):
 #    ... " --id 150 --email du@example.com
@@ -47,7 +47,7 @@ WX_REF="${WX_REF:-}"              # leer = Install: PINNED_REF, Update: main
 APP_DIR="/opt/wxnderlist"
 DATA_VOLUME="wxnderlist-data"
 APP_PORT_DEFAULT=4000
-ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/Wxnderlist-Proxmox/main/install/wxnderlist.sh)"'
+ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WxnderlistServer/main/install/wxnderlist.sh)"'
 LOG_FILE="/tmp/${APP_NAME}-installer-$(date +%Y%m%d-%H%M%S).log"
 TMP_DIR=""
 
@@ -431,7 +431,7 @@ print_help() {
   cat <<EOF
 ${APP_TITLE}-Installer für Proxmox VE (v${INSTALLER_VERSION})
 
-  bash -c "\$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/Wxnderlist-Proxmox/main/install/wxnderlist.sh)"
+  bash -c "\$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com/HatchetMan111/WxnderlistServer/main/install/wxnderlist.sh)"
 
 Optionen (hinter dem schließenden Anführungszeichen, ggf. mit -- davor):
   --id <N>              Container-ID (Default: nächste freie ID)
