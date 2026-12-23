@@ -2,13 +2,17 @@
 """UI-/PWA-Check für die live laufende Wxnderlist-Instanz (Playwright Chromium).
 
 Aufruf:
-  python3 harness/ui_check.py --base-url http://10.120.1.229:4000 \
-      --signin-link http://10.120.1.229:4000/sign_in/<token> \
+  python3 harness/ui_check.py --base-url http://10.120.1.12:4000 \
+      --email admin@example.com --password '<passwort>' \
+      --out-dir docs --json /tmp/wx-ui-check.json
+  # oder klassisch per Einmal-Link:
+  python3 harness/ui_check.py --base-url http://10.120.1.12:4000 \
+      --signin-link http://10.120.1.12:4000/sign_in/<token> \
       --out-dir docs --json /tmp/wx-ui-check.json
 
-Macht: Sign-in per Einmal-Link, Demo-Liste + To-dos anlegen, Desktop- (768/1024/
-1280/1440/1920) und Mobile-Checks (320–430 px), PWA-Bausteine, Screenshots
-(preview.png 1440×900, preview-mobile.png 390×844).
+Macht: Sign-in per E-Mail+Passwort (oder Einmal-Link), Demo-Liste + To-dos
+anlegen, Desktop- (768/1024/1280/1440/1920) und Mobile-Checks (320–430 px),
+PWA-Bausteine, Screenshots (preview.png 1440×900, preview-mobile.png 390×844).
 """
 import argparse
 import json
@@ -113,11 +117,7 @@ def check_layout(page, width, results, label):
     return ok
 
 
-def sign_in(page, base_url, link):
-    page.goto(link, wait_until="domcontentloaded")
-    page.wait_for_selector("#sign-in-link", timeout=20000)
-    page.click("#sign-in-link button[type=submit]")
-    page.wait_for_load_state("domcontentloaded")
+def finish_sign_in(page, base_url):
     # Optionaler Name-Schritt (/welcome) bei neuen Konten
     for _ in range(3):
         if "/welcome" in page.url or page.locator("#name-step").count() > 0:
@@ -134,6 +134,28 @@ def sign_in(page, base_url, link):
             break
     page.wait_for_url(re.compile(r"/app"), timeout=20000)
     page.wait_for_selector("#wx-app", timeout=20000)
+
+
+def sign_in_password(page, base_url, email, password):
+    page.goto(urljoin(base_url, "sign_in"), wait_until="domcontentloaded")
+    page.wait_for_selector("input[name=email]", timeout=20000)
+    if page.locator("input[name=password]").count() == 0:
+        raise RuntimeError("Passwortfeld fehlt auf /sign_in")
+    page.fill("input[name=email]", email)
+    page.fill("input[name=password]", password)
+    page.click("form[action='/sign_in'] button[type=submit]")
+    page.wait_for_load_state("domcontentloaded")
+    if page.locator(".wx-error").count() > 0:
+        raise RuntimeError("Login fehlgeschlagen: " + page.locator(".wx-error").first.inner_text().strip())
+    finish_sign_in(page, base_url)
+
+
+def sign_in_link(page, base_url, link):
+    page.goto(link, wait_until="domcontentloaded")
+    page.wait_for_selector("#sign-in-link", timeout=20000)
+    page.click("#sign-in-link button[type=submit]")
+    page.wait_for_load_state("domcontentloaded")
+    finish_sign_in(page, base_url)
 
 
 def wait_app_ready(page, expect_text=None):
@@ -189,11 +211,15 @@ def create_demo(page):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", required=True)
-    ap.add_argument("--signin-link", required=True)
+    ap.add_argument("--signin-link")
+    ap.add_argument("--email")
+    ap.add_argument("--password", default=os.environ.get("WX_ADMIN_PASSWORD"))
     ap.add_argument("--out-dir", default="docs")
     ap.add_argument("--json", default="/tmp/wx-ui-check.json")
     ap.add_argument("--skip-signin-create", action="store_true")
     args = ap.parse_args()
+    if not args.signin_link and not (args.email and args.password):
+        ap.error("--email und --password (oder WX_ADMIN_PASSWORD) oder --signin-link angeben")
     base = args.base_url.rstrip("/") + "/"
     os.makedirs(args.out_dir, exist_ok=True)
     out = {"base": base, "console_errors": [], "failed_requests": [], "layout": {}, "pwa": {}, "notes": []}
@@ -211,7 +237,12 @@ def main():
         out["home_url"] = page.url
         page.screenshot(path=os.path.join(args.out_dir, "preview-signin.png"))
 
-        sign_in(page, base, args.signin_link)
+        if args.email and args.password:
+            sign_in_password(page, base, args.email, args.password)
+            out["signin_method"] = "password"
+        else:
+            sign_in_link(page, base, args.signin_link)
+            out["signin_method"] = "link"
         wait_app_ready(page)
         out["after_signin_url"] = page.url
         made = create_demo(page)
@@ -351,6 +382,7 @@ def main():
 
     layout_fail = [k for k, v in out["layout"].items() if not v["ok"]]
     print(json.dumps({
+        "signin_method": out.get("signin_method"),
         "signin_ok": out.get("after_signin_url", "").find("/app") >= 0,
         "demo_created": out.get("demo_created"),
         "layout_failures": layout_fail,

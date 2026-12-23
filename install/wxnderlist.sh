@@ -12,13 +12,15 @@
 #      Hostname `wxnderlist`, Docker-tauglich mit nesting=1,keyctl=1, onboot=1)
 #   2. Installiert Docker CE im Container (Fallback: Debian docker.io)
 #   3. Holt den Quellcode (gepinnt auf den getesteten Commit) nach
-#      /opt/wxnderlist/src und baut die OFFIZIELLEN Docker-Images:
-#        wxnderlist:<sha>              (Server)
-#        wxnderlist-all-in-one:<sha>  (Server + PostgreSQL 17 + /data)
+#      /opt/wxnderlist/src und baut die Docker-Images:
+#        wxnderlist:<sha>-pw1              (Server + lokaler Passwort-Login)
+#        wxnderlist-all-in-one:<sha>-pw1  (Server + PostgreSQL 17 + /data)
+#      Der kleine lokale Patch ergänzt E-Mail+Passwort-Login für den Admin
+#      (Upstream ist passwortlos / E-Mail-Code und ohne SMTP nicht nutzbar).
 #   4. Startet den All-in-One-Container per systemd (Restart=always,
 #      Port 4000, Volume `wxnderlist-data`, Host-Adresse `WX_HOST=<CT-IP>`)
-#   5. Legt optional den ersten Admin an (`--email`) und zeigt dessen
-#      Einmal-Sign-in-Link (2 Tage gültig)
+#   5. Legt den Admin an (--email, Default admin@wxnderlist.local), erzeugt
+#      ein zufälliges Passwort und zeigt E-Mail + Passwort in der Erfolgsmeldung
 #   6. Richtet ein tägliches Backup (Datenbank + Dateien, 03:00, 14 Stück)
 #      nach /opt/wxnderlist/backups ein und verifiziert Service + HTTP-UI
 #
@@ -34,7 +36,7 @@
 set -Eeuo pipefail
 
 # ── Metadaten ──────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.0"
+INSTALLER_VERSION="1.1.0"
 APP_TITLE="Wxnderlist"
 APP_NAME="wxnderlist"
 CT_HOSTNAME="wxnderlist"
@@ -46,6 +48,8 @@ PINNED_REF="a02522bcff902652dcb5af6e9ad6c2927c524197"
 WX_REF="${WX_REF:-}"              # leer = Install: PINNED_REF, Update: main
 APP_DIR="/opt/wxnderlist"
 DATA_VOLUME="wxnderlist-data"
+LOCAL_PATCH_ID="pw1"              # lokaler Patch: E-Mail+Passwort-Login
+DEFAULT_ADMIN_EMAIL="admin@wxnderlist.local"
 APP_PORT_DEFAULT=4000
 ONE_LINER='bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/WxnderlistServer/main/install/wxnderlist.sh)"'
 LOG_FILE="/tmp/${APP_NAME}-installer-$(date +%Y%m%d-%H%M%S).log"
@@ -99,6 +103,8 @@ header(){ echo -e "\n${CYAN}${BOLD}━━━ $1 ━━━${NC}"; }
 
 # ── Log & Cleanup ───────────────────────────────────────────────────────────
 mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
+: > "$LOG_FILE" 2>/dev/null || true
+chmod 600 "$LOG_FILE" 2>/dev/null || true   # Summary enthält Admin-Passwort → root-only
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 cleanup() {
@@ -436,7 +442,7 @@ ${APP_TITLE}-Installer für Proxmox VE (v${INSTALLER_VERSION})
 Optionen (hinter dem schließenden Anführungszeichen, ggf. mit -- davor):
   --id <N>              Container-ID (Default: nächste freie ID)
   --port <N>            Web-Port im Container (Default: 4000)
-  --email <adresse>     Ersten Admin anlegen; zeigt dessen Sign-in-Link
+  --email <adresse>     Admin-E-Mail (Default: admin@wxnderlist.local); E-Mail+Passwort in Summary
   --host <name>         Öffentlicher Host (Default: CT-IP; z.B. Domain hinter Proxy)
   --ref <git-ref>       Upstream-Commit/Tag (Default: gepinnter Stand; Update: main)
   --cpu <N>             vCPU (Default: 4)
@@ -611,6 +617,8 @@ ADMIN_EMAIL="${ADMIN_EMAIL:-}"
 HOST_OVERRIDE="${HOST_OVERRIDE:-}"
 HOST_OVERRIDE_SET="${HOST_OVERRIDE_SET:-0}"
 PORT_EXPLICIT="${PORT_EXPLICIT:-0}"
+PATCH_ID="${PATCH_ID:-pw1}"
+DEFAULT_ADMIN_EMAIL="admin@wxnderlist.local"
 
 SRC="$APP_DIR/src"
 ENV_FILE="$APP_DIR/wxnderlist.env"
@@ -629,7 +637,7 @@ apt_retry() {
 
 echo ">>> Basis-Pakete sicherstellen ..."
 apt_retry apt-get update -qq -o Acquire::Retries=3 >/dev/null || die "apt-get update fehlgeschlagen"
-apt_retry apt-get install -y -qq --no-install-recommends ca-certificates curl git openssl gnupg iproute2 dpkg >/dev/null || die "Basis-Pakete fehlgeschlagen"
+apt_retry apt-get install -y -qq --no-install-recommends ca-certificates curl git patch openssl gnupg iproute2 dpkg >/dev/null || die "Basis-Pakete fehlgeschlagen"
 apt-get check >/dev/null 2>&1 || die "apt/dpkg-Zustand defekt"
 
 if ! getent hosts github.com >/dev/null 2>&1; then
@@ -728,12 +736,179 @@ git -C "$SRC" checkout -q --force FETCH_HEAD || die "git checkout fehlgeschlagen
 git -C "$SRC" clean -qfd >/dev/null 2>&1 || true
 BUILD_SHA=$(git -C "$SRC" rev-parse --short HEAD)
 BUILD_FULL=$(git -C "$SRC" rev-parse HEAD)
+BUILD_KEY="${BUILD_SHA}-${PATCH_ID}"
 ok "Quellcode: $(git -C "$SRC" log -1 --format='%h %s' 2>/dev/null || echo "$BUILD_SHA")"
 
+# Lokaler Patch: E-Mail+Passwort-Login für den Admin (Upstream ist passwortlos).
+echo ">>> Lokalen Passwort-Login-Patch (${PATCH_ID}) anwenden ..."
+cat > "$APP_DIR/wxnderlist-password-login.patch" <<'WXNDPATCH'
+diff --git a/fixtures/rates.json b/fixtures/rates.json
+index 02759e6..e8600bf 100644
+--- a/fixtures/rates.json
++++ b/fixtures/rates.json
+@@ -42,6 +42,10 @@
+   "sign_in_code": {"network": {"seconds": 3600, "max": 200}},
+   "device_code": {"person": {"seconds": 3600, "max": 5}},
+   "sign_in_link": {"network": {"seconds": 3600, "max": 100}},
++  "sign_in_password": {
++    "email": {"seconds": 900, "max": 10},
++    "network": {"seconds": 3600, "max": 100}
++  },
+   "sign_in_email": {
+     "email": {"seconds": 600, "max": 5},
+     "person": {"seconds": 3600, "max": 30},
+diff --git a/server/lib/wx/sign_in.ex b/server/lib/wx/sign_in.ex
+index 86b55f9..055f555 100644
+--- a/server/lib/wx/sign_in.ex
++++ b/server/lib/wx/sign_in.ex
+@@ -96,6 +96,76 @@ defmodule Wx.SignIn do
+   """
+   def address?(email), do: Regex.match?(~r/^[^\s@]+@[^\s@]+$/, email) and not String.ends_with?(email, ".invalid")
+ 
++  @doc """
++  Whether the local admin password set by the Proxmox installer is configured
++  (`WX_ADMIN_EMAIL` and `WX_ADMIN_PASSWORD_HASH`).
++  """
++  def password_auth? do
++    password_email() != nil and password_hash() != ""
++  end
++
++  @doc "The email address the local admin password signs in, or nil."
++  def password_email do
++    case String.trim(System.get_env("WX_ADMIN_EMAIL") || "") do
++      "" -> nil
++      email -> normalize(email)
++    end
++  end
++
++  defp password_hash, do: String.trim(System.get_env("WX_ADMIN_PASSWORD_HASH") || "")
++
++  @doc """
++  Signs in with the local admin email and password set by the installer. Only that
++  address can use it; the password is checked against a PBKDF2-SHA256 hash in the
++  environment (`pbkdf2_sha256$iterations$salt_hex$hash_hex`).
++  """
++  def password_sign_in(email, password, opts \\ []) when is_binary(email) and is_binary(password) do
++    email = normalize(email)
++
++    with :ok <- password_available?(),
++         :ok <- Wx.Rates.check(:sign_in_password, email: email, network: opts[:ip]),
++         :ok <- password_email_matches?(email),
++         :ok <- password_matches?(password),
++         %Wx.User{} = user <- Accounts.get_user_by_email(email) do
++      {:ok, sign_in(user, email, Keyword.put(opts, :method, "password"))}
++    else
++      {:error, _} = error -> error
++      _ -> {:error, {:invalid, "That email and password don't match."}}
++    end
++  end
++
++  defp password_available? do
++    if password_auth?(), do: :ok, else: {:error, {:invalid, "Password sign-in isn't set up on this server."}}
++  end
++
++  defp password_email_matches?(email) do
++    configured = password_email() || ""
++
++    if Plug.Crypto.secure_compare(:crypto.hash(:sha256, email), :crypto.hash(:sha256, configured)),
++      do: :ok,
++      else: {:error, {:invalid, "That email and password don't match."}}
++  end
++
++  defp password_matches?(password) do
++    if verify_password(password, password_hash()),
++      do: :ok,
++      else: {:error, {:invalid, "That email and password don't match."}}
++  end
++
++  defp verify_password(password, hash) do
++    with ["pbkdf2_sha256", iterations, salt_hex, expected_hex] <- String.split(hash, "$"),
++         {iterations, ""} <- Integer.parse(iterations),
++         true <- iterations > 0,
++         {:ok, salt} <- Base.decode16(salt_hex, case: :mixed),
++         {:ok, expected} <- Base.decode16(expected_hex, case: :mixed),
++         derived when byte_size(derived) == byte_size(expected) <-
++           :crypto.pbkdf2_hmac(:sha256, password, salt, iterations, byte_size(expected)) do
++      Plug.Crypto.secure_compare(derived, expected)
++    else
++      _ -> false
++    end
++  end
++
+   @doc """
+   Emails a code and a link. Returns `{:ok, %{code: code}}` (the code only matters to tests and dev).
+   After too many wrong codes today it's only a link: `code: nil, link_only: true`. With
+@@ -355,7 +425,7 @@ defmodule Wx.SignIn do
+           end
+       end
+ 
+-    Wx.Security.signed_in(user, opts[:device], "email", new?)
++    Wx.Security.signed_in(user, opts[:device], opts[:method] || "email", new?)
+     %{user: user, token: Accounts.issue_token(user, opts[:device]), new_user: new?, new_account: guessed?}
+   end
+ 
+diff --git a/server/lib/wx_web/auth.ex b/server/lib/wx_web/auth.ex
+index c3bc456..5231b0a 100644
+--- a/server/lib/wx_web/auth.ex
++++ b/server/lib/wx_web/auth.ex
+@@ -131,6 +131,22 @@ defmodule WxWeb.SessionController do
+     if conn.assigns[:current_user], do: redirect(conn, to: "/app"), else: render_form(conn, %{step: :email})
+   end
+ 
++  def create(conn, %{"email" => email, "password" => password}) when is_binary(email) and is_binary(password) and password != "" do
++    case Wx.SignIn.password_sign_in(email, password, device: WxWeb.Browser.name(conn), ip: WxWeb.ClientIP.from_conn(conn)) do
++      {:ok, %{token: token, new_account: new?, new_user: new_user?}} ->
++        WxWeb.Auth.sign_in(conn, token, nil, new_account: new?, new_user: new_user?)
++
++      {:error, {:rate_limited, action, wait}} ->
++        render_form(conn, %{step: :email, email: Wx.SignIn.normalize(email), error: Wx.Rates.message(action, wait)})
++
++      {:error, {:invalid, message}} ->
++        render_form(conn, %{step: :email, email: Wx.SignIn.normalize(email), error: message})
++
++      {:error, _} ->
++        render_form(conn, %{step: :email, email: Wx.SignIn.normalize(email), error: "That email and password don't match."})
++    end
++  end
++
+   def create(conn, %{"email" => email}) when is_binary(email) do
+     case Wx.SignIn.start(email, ip: WxWeb.ClientIP.from_conn(conn)) do
+       {:ok, %{link_only: true}} ->
+@@ -270,7 +286,7 @@ defmodule WxWeb.SessionController do
+     |> put_layout(false)
+     |> put_root_layout(html: {WxWeb.Layouts, :root})
+     |> put_view(html: WxWeb.SessionHTML)
+-    |> render(:new, Map.merge(%{connecting: WxWeb.Auth.pending_mcp_request(conn), allowing: get_session(conn, :connect_to) != nil, error: nil, email: "", dev_code: nil, sent: true, name: "", next: "/app"}, assigns))
++    |> render(:new, Map.merge(%{connecting: WxWeb.Auth.pending_mcp_request(conn), allowing: get_session(conn, :connect_to) != nil, error: nil, email: "", dev_code: nil, sent: true, name: "", next: "/app", password_auth: Wx.SignIn.password_auth?()}, assigns))
+   end
+ end
+ 
+@@ -291,7 +307,9 @@ defmodule WxWeb.SessionHTML do
+         <form :if={@step == :email} action="/sign_in" method="post">
+           <input type="hidden" name="_csrf_token" value={Phoenix.Controller.get_csrf_token()} />
+           <label>Email <input type="email" name="email" value={@email} required autofocus /></label>
+-          <button type="submit">{Wx.SignInText.text("email_button")}</button>
++          <label :if={@password_auth}>Password <input type="password" name="password" autocomplete="current-password" /></label>
++          <button type="submit">{if @password_auth, do: "Sign In", else: Wx.SignInText.text("email_button")}</button>
++          <p :if={@password_auth} class="wx-hint">Use the email and password from the installer summary. Leave the password empty to receive a sign-in code by email (if email is set up).</p>
+           <p :if={@error != Wx.SelfHosted.ask()} class="wx-hint">{if Wx.SelfHosted.on?(), do: "No account? " <> Wx.SelfHosted.ask(), else: Wx.SignInText.text("new_here")}</p>
+         </form>
+         <a :if={@step == :email and Wx.AppleAuth.web_on?()} id="apple-sign-in" class="wx-apple" href="/auth/apple">
+WXNDPATCH
+chmod 600 "$APP_DIR/wxnderlist-password-login.patch"
+if git -C "$SRC" apply --check "$APP_DIR/wxnderlist-password-login.patch" >/dev/null 2>&1; then
+  git -C "$SRC" apply "$APP_DIR/wxnderlist-password-login.patch" || die "Passwort-Login-Patch konnte nicht angewendet werden (git apply)."
+elif command -v patch >/dev/null 2>&1 && patch -d "$SRC" -p1 --forward --fuzz=3 --dry-run < "$APP_DIR/wxnderlist-password-login.patch" >/dev/null 2>&1; then
+  patch -d "$SRC" -p1 --forward --fuzz=3 < "$APP_DIR/wxnderlist-password-login.patch" >/dev/null || die "Passwort-Login-Patch konnte nicht angewendet werden (patch)."
+else
+  die "Lokaler Passwort-Login-Patch ${PATCH_ID} passt nicht auf Upstream ${BUILD_SHA}.\n  Der Installer muss an den neuen Upstream-Stand angepasst werden."
+fi
+ok "Passwort-Login-Patch ${PATCH_ID} angewendet (E-Mail+Passwort-Login aktiv)"
+
 build_images() {
-  local sha="$1"
-  if docker image inspect "wxnderlist-all-in-one:${sha}" >/dev/null 2>&1; then
-    ok "Image wxnderlist-all-in-one:${sha} bereits vorhanden – build übersprungen"
+  local sha="$1" key="${1}-${PATCH_ID}"
+  if docker image inspect "wxnderlist-all-in-one:${key}" >/dev/null 2>&1; then
+    ok "Image wxnderlist-all-in-one:${key} bereits vorhanden – build übersprungen"
     return 0
   fi
   local rc=0
@@ -744,12 +919,12 @@ build_images() {
     (
       cd "$SRC" || exit 1
       export DOCKER_BUILDKIT="$bk"
-      docker build --build-arg "GIT_SHA=${sha}" -t "wxnderlist:${sha}" . || exit 1
-      docker build --build-arg "SERVER=wxnderlist:${sha}" -t "wxnderlist-all-in-one:${sha}" all-in-one || exit 1
+      docker build --build-arg "GIT_SHA=${sha}" -t "wxnderlist:${key}" . || exit 1
+      docker build --build-arg "SERVER=wxnderlist:${key}" -t "wxnderlist-all-in-one:${key}" all-in-one || exit 1
     ) >> "$BUILD_LOG" 2>&1
   }
-  echo ">>> Baue Wxnderlist ${sha} (erster Build: ca. 10–20 Minuten, 4 vCPU empfohlen) ..."
-  echo "=== Build $(date -Is) commit=${sha} full=${BUILD_FULL} buildkit=${use_buildkit} ===" >> "$BUILD_LOG"
+  echo ">>> Baue Wxnderlist ${key} (erster Build: ca. 10–20 Minuten, 4 vCPU empfohlen) ..."
+  echo "=== Build $(date -Is) commit=${sha} key=${key} full=${BUILD_FULL} buildkit=${use_buildkit} ===" >> "$BUILD_LOG"
   run_build "$use_buildkit" &
   local bpid=$!
   local last=$SECONDS
@@ -776,8 +951,8 @@ build_images() {
     tail -n 80 "$BUILD_LOG" >&2 || true
     die "Docker-Build fehlgeschlagen (Exit ${rc}). Häufigste Ursachen: RAM zu knapp (OOM) oder Disk voll.\n  Debug im CT: tail -n 80 ${BUILD_LOG}; df -h; free -m"
   fi
-  docker image inspect "wxnderlist-all-in-one:${sha}" >/dev/null 2>&1 || die "Image wxnderlist-all-in-one:${sha} fehlt nach Build."
-  ok "Images gebaut: wxnderlist:${sha} + wxnderlist-all-in-one:${sha}"
+  docker image inspect "wxnderlist-all-in-one:${key}" >/dev/null 2>&1 || die "Image wxnderlist-all-in-one:${key} fehlt nach Build."
+  ok "Images gebaut: wxnderlist:${key} + wxnderlist-all-in-one:${key}"
 }
 build_images "$BUILD_SHA"
 
@@ -829,6 +1004,50 @@ if [ "$PORT_EXPLICIT" = "1" ]; then
   env_set WX_PORT "$UI_PORT"
 elif [ -z "$(env_get WX_PORT)" ]; then
   env_set WX_PORT "$UI_PORT"
+fi
+chmod 600 "$ENV_FILE"
+
+# ── Admin + lokales Passwort (E-Mail+Passwort-Login) ────────────────────────
+ADMIN_PASSWORD_FILE="$APP_DIR/admin-password.txt"
+ADMIN_EMAIL_EFFECTIVE="${ADMIN_EMAIL:-}"
+if [ -z "$ADMIN_EMAIL_EFFECTIVE" ]; then
+  ADMIN_EMAIL_EFFECTIVE=$(env_get WX_ADMIN_EMAIL || true)
+fi
+if [ -z "$ADMIN_EMAIL_EFFECTIVE" ] && [ -f "$APP_DIR/admin-link.txt" ]; then
+  ADMIN_EMAIL_EFFECTIVE=$(grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$APP_DIR/admin-link.txt" 2>/dev/null | head -n 1 || true)
+fi
+if [ -z "$ADMIN_EMAIL_EFFECTIVE" ] && [ "$UPDATE" != "1" ]; then
+  ADMIN_EMAIL_EFFECTIVE="$DEFAULT_ADMIN_EMAIL"
+fi
+
+if [ -n "$ADMIN_EMAIL_EFFECTIVE" ]; then
+  if [[ ! "$ADMIN_EMAIL_EFFECTIVE" =~ ^[^[:space:]]+@[^[:space:]]+\.[^[:space:]]+$ ]]; then
+    die "Admin-E-Mail ist ungültig: ${ADMIN_EMAIL_EFFECTIVE}"
+  fi
+  ADMIN_PASSWORD=""
+  if [ -s "$ADMIN_PASSWORD_FILE" ]; then
+    ADMIN_PASSWORD=$(head -n 1 "$ADMIN_PASSWORD_FILE" | tr -d '[:space:]' || true)
+  fi
+  if [ -z "$ADMIN_PASSWORD" ]; then
+    ADMIN_PASSWORD=$(openssl rand -base64 24 2>/dev/null | tr -dc 'A-Za-z0-9' | cut -c1-20 || true)
+    if [ "${#ADMIN_PASSWORD}" -lt 12 ]; then
+      ADMIN_PASSWORD="wx$(openssl rand -hex 8 2>/dev/null || date +%s)"
+    fi
+  fi
+  if ! printf '%s\n' "$ADMIN_PASSWORD" > "$ADMIN_PASSWORD_FILE"; then
+    die "Admin-Passwortdatei konnte nicht geschrieben werden."
+  fi
+  chmod 600 "$ADMIN_PASSWORD_FILE"
+  salt_hex=$(openssl rand -hex 16 2>/dev/null || true)
+  [ "${#salt_hex}" -eq 32 ] || die "Salz für Admin-Passwort konnte nicht erzeugt werden (openssl rand)."
+  hash_hex=$(openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt "pass:${ADMIN_PASSWORD}" -kdfopt "hexsalt:${salt_hex}" -kdfopt iter:210000 PBKDF2 2>/dev/null | tr -d ':\n' | tr 'A-F' 'a-f' || true)
+  [ "${#hash_hex}" -eq 64 ] || die "Passwort-Hash konnte nicht berechnet werden (openssl kdf PBKDF2)."
+  env_set WX_ADMIN_EMAIL "$ADMIN_EMAIL_EFFECTIVE"
+  env_set WX_ADMIN_PASSWORD_HASH "pbkdf2_sha256\$210000\$${salt_hex}\$${hash_hex}"
+  unset ADMIN_PASSWORD salt_hex hash_hex
+  ok "Admin-Login vorbereitet: ${ADMIN_EMAIL_EFFECTIVE} (Passwort lokal, Hash in wxnderlist.env)"
+else
+  ok "Kein Admin konfiguriert (später: docker exec wxnderlist /app/people add <email> --admin)"
 fi
 chmod 600 "$ENV_FILE"
 ok "Konfiguration: WX_HOST=$(env_get WX_HOST) WX_PORT=$(env_get WX_PORT)"
@@ -929,7 +1148,7 @@ if [ "$UPDATE" = "1" ] && docker image inspect wxnderlist-all-in-one:current >/d
   PREV_EXISTS=1
   PREV_SHA=$(cat "$APP_DIR/current-version" 2>/dev/null || true)
 fi
-docker tag "wxnderlist-all-in-one:${BUILD_SHA}" wxnderlist-all-in-one:current
+docker tag "wxnderlist-all-in-one:${BUILD_KEY}" wxnderlist-all-in-one:current
 printf '%s\n' "$BUILD_SHA" > "$APP_DIR/current-version"
 printf '%s\n' "$BUILD_FULL" > "$APP_DIR/current-commit"
 
@@ -986,23 +1205,24 @@ else
 fi
 
 # ── Admin (optional) ────────────────────────────────────────────────────────
-if [ -n "$ADMIN_EMAIL" ]; then
-  echo ">>> Admin ${ADMIN_EMAIL} anlegen ..."
+if [ -n "${ADMIN_EMAIL_EFFECTIVE:-}" ]; then
+  echo ">>> Admin ${ADMIN_EMAIL_EFFECTIVE} anlegen ..."
   ADMIN_OUT=""
-  if ADMIN_OUT=$(docker exec wxnderlist /app/people add "$ADMIN_EMAIL" --admin 2>&1); then
+  if ADMIN_OUT=$(docker exec wxnderlist /app/people add "$ADMIN_EMAIL_EFFECTIVE" --admin 2>&1); then
     printf '%s\n' "$ADMIN_OUT" | tee "$APP_DIR/admin-link.txt"
     chmod 600 "$APP_DIR/admin-link.txt"
-    ok "Admin ${ADMIN_EMAIL} angelegt (Sign-in-Link siehe oben / Summary)"
+    ok "Admin ${ADMIN_EMAIL_EFFECTIVE} angelegt (Sign-in-Link siehe oben / Summary)"
   else
     printf '%s\n' "$ADMIN_OUT" >&2
-    die "Admin ${ADMIN_EMAIL} konnte nicht angelegt werden.\n  Manuell: docker exec wxnderlist /app/people add ${ADMIN_EMAIL} --admin"
+    die "Admin ${ADMIN_EMAIL_EFFECTIVE} konnte nicht angelegt werden.\n  Manuell: docker exec wxnderlist /app/people add ${ADMIN_EMAIL_EFFECTIVE} --admin"
   fi
 fi
 
 # ── Aufräumen alter Builds/Tags ──────────────────────────────────────────────
-docker rmi "wxnderlist:${BUILD_SHA}" >/dev/null 2>&1 || true
+docker rmi "wxnderlist:${BUILD_KEY}" >/dev/null 2>&1 || true
 while IFS= read -r img; do
   [ -n "$img" ] || continue
+  [ "$img" = "wxnderlist-all-in-one:${BUILD_KEY}" ] && continue
   docker rmi "$img" >/dev/null 2>&1 || true
 done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep '^wxnderlist-all-in-one:' | grep -vE ':(current|previous)$' || true)
 docker image prune -f >/dev/null 2>&1 || true
@@ -1031,6 +1251,7 @@ run_inner_setup() {
     UI_PORT="$eff_port" \
     UPDATE="$update_flag" \
     ADMIN_EMAIL="$ADMIN_EMAIL" \
+    PATCH_ID="$LOCAL_PATCH_ID" \
     HOST_OVERRIDE="$HOST_OVERRIDE" \
     HOST_OVERRIDE_SET="$HOST_OVERRIDE_SET" \
     PORT_EXPLICIT="$PORT_EXPLICIT" \
@@ -1082,6 +1303,13 @@ verify_installation() {
   else
     die "Web-UI antwortet nicht korrekt: /sign_in → ${signin_code}, / → ${home_code}."
   fi
+  local signin_body=""
+  signin_body=$(curl -s --max-time 5 "http://${ip}:${port}/sign_in" || true)
+  if grep -q 'name="password"' <<< "$signin_body"; then
+    ok "Lokaler Passwort-Login im Web aktiv (E-Mail + Passwort)"
+  else
+    die "Lokaler Passwort-Login fehlt auf /sign_in (Patch nicht aktiv?)."
+  fi
 }
 
 # ── Zusammenfassung ─────────────────────────────────────────────────────────
@@ -1099,7 +1327,10 @@ print_summary() {
   wx_host=$(pct exec "$ct_id" -- sed -n 's/^WX_HOST=//p' "$APP_DIR/wxnderlist.env" 2>/dev/null | tail -n 1 || true)
   [[ -n "$wx_host" ]] || wx_host="$ip"
 
-  if [[ -n "$ADMIN_EMAIL" ]]; then
+  local admin_email="" admin_password=""
+  admin_email=$(pct exec "$ct_id" -- sed -n 's/^WX_ADMIN_EMAIL=//p' "$APP_DIR/wxnderlist.env" 2>/dev/null | tail -n 1 || true)
+  admin_password=$(pct exec "$ct_id" -- cat "$APP_DIR/admin-password.txt" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)
+  if [[ -n "$admin_email" ]]; then
     admin_out=$(pct exec "$ct_id" -- cat "$APP_DIR/admin-link.txt" 2>/dev/null || true)
     admin_link=$(printf '%s\n' "$admin_out" | grep -oE 'https?://[^[:space:]]+' | head -n 1 || true)
   fi
@@ -1120,13 +1351,21 @@ print_summary() {
   echo -e "  ${GREEN}${BOLD}════════════════════════════════════════════════════════════${NC}"
   echo ""
 
+  if [[ -n "$admin_email" && -n "$admin_password" ]]; then
+    echo -e "  ${CYAN}${BOLD}🔐 Anmeldung im Web (E-Mail + Passwort):${NC}"
+    echo -e "  ${GREEN}  📧 E-Mail:    ${admin_email}${NC}"
+    echo -e "  ${GREEN}  🔑 Passwort:  ${admin_password}${NC}"
+    echo "    (Passwort auch in ${APP_DIR}/admin-password.txt im Container, 0600.)"
+    echo "    Ändern: Datei löschen und '${ONE_LINER} --update' erneut ausführen."
+    echo ""
+  fi
   if [[ -n "$admin_link" ]]; then
-    echo -e "  ${CYAN}Admin ${ADMIN_EMAIL} – Einmal-Sign-in-Link (2 Tage gültig, einmal nutzbar):${NC}"
+    echo -e "  ${CYAN}Alternative: Admin ${admin_email} – Einmal-Sign-in-Link (2 Tage gültig, einmal nutzbar):${NC}"
     echo "    ${admin_link}"
     echo "    (Der Link steht auch in ${APP_DIR}/admin-link.txt im Container.)"
     echo ""
-  elif [[ -n "$ADMIN_EMAIL" ]]; then
-    warn "Admin-Anlage lieferte keinen Link – manuell: pct exec ${ct_id} -- docker exec wxnderlist /app/people add ${ADMIN_EMAIL} --admin"
+  elif [[ -n "$admin_email" ]]; then
+    warn "Admin-Anlage lieferte keinen Link – manuell: pct exec ${ct_id} -- docker exec wxnderlist /app/people add ${admin_email} --admin"
     echo ""
   elif [[ "$mode" == "update" ]]; then
     echo -e "  ${CYAN}Personen & Sign-in-Links:${NC}"
@@ -1146,12 +1385,16 @@ print_summary() {
 
   echo -e "  ${CYAN}Nächste Schritte:${NC}"
   echo "  1. http://${wx_host}:${eff_port} im Browser öffnen"
-  echo "     → E-Mail eingeben → Link/Code; auf einem Self-Hosted-Server"
-  echo "       legt ein Admin die Person an (Settings ▸ People oder Befehl oben)."
+  if [[ -n "$admin_email" && -n "$admin_password" ]]; then
+    echo "     → mit E-Mail (${admin_email}) und Passwort aus der Zusammenfassung anmelden"
+  else
+    echo "     → E-Mail eingeben → Link/Code; auf einem Self-Hosted-Server"
+    echo "       legt ein Admin die Person an (Settings ▸ People oder Befehl oben)."
+  fi
   echo "  2. In den Wxnderlist-Apps (iPhone/iPad/Mac): 'Use another server…'"
   echo "     wählen und http://${wx_host}:${eff_port} eintragen; ODER den"
   echo "     Sign-in-Link direkt öffnen (öffnet die App bzw. den Browser)."
-  echo "  3. Optional: SMTP/MAIL_FROM für E-Mail-Logins in ${APP_DIR}/wxnderlist.env"
+  echo "  3. Optional: SMTP/MAIL_FROM für E-Mail-Codes in ${APP_DIR}/wxnderlist.env"
   echo "     ergänzen (chmod 600), danach: systemctl restart wxnderlist"
   echo "  Backups: täglich 03:00 automatisch (systemd-Timer, 14 Stück) nach"
   echo "           ${APP_DIR}/backups – manuell: pct exec ${ct_id} -- /opt/wxnderlist/backup.sh"
@@ -1193,7 +1436,7 @@ run_interactive_setup() {
   ask "Web-Port (Host/Container)" "$UI_PORT" UI_PORT
   PORT_EXPLICIT=1
   if [[ -z "$ADMIN_EMAIL" ]]; then
-    ask "Admin-E-Mail (leer = später per Befehl)" "" ADMIN_EMAIL
+    ask "Admin-E-Mail" "$DEFAULT_ADMIN_EMAIL" ADMIN_EMAIL
   fi
   if [[ -z "$CT_STATIC_IP" ]]; then
     local answer=""

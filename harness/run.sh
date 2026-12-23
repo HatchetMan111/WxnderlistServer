@@ -184,7 +184,7 @@ case "$url" in
 esac
 case "$url" in
   http://127.0.0.1:*/_health|http://*/_health) : ;;
-  http://*/sign_in) finish 200 "<html>sign in</html>" ;;
+  http://*/sign_in) finish 200 '<html>sign in<input name="password"></html>' ;;
   http://*)
     # Startseite / Redirect
     if [[ -f "$HS/root_200" ]]; then finish 200 "<html>home</html>"; else finish 302 ""; fi ;;
@@ -433,7 +433,7 @@ if [[ "$sub" == "init" ]]; then
   exit 0
 fi
 case "$sub" in
-  config|remote|checkout|clean|add|reset) exit 0 ;;
+  config|remote|checkout|clean|add|reset|apply) exit 0 ;;
   fetch)
     if [[ -f "$HS/git_fail" ]]; then echo "mock: fatal: unable to access remote" >&2; exit 128; fi
     ref=""
@@ -774,7 +774,7 @@ CFG
   echo "$CT_IP" > "$HS/ct_ip"
   touch "$MK/etc/systemd/system/wxnderlist.service" "$MK/etc/systemd/system/wxnderlist-backup.timer"
   touch "$HS/docker_active" "$HS/wxnderlist_active" "$HS/backup_timer_active" "$HS/container_running"
-  printf 'wxnderlist-all-in-one:current\nwxnderlist-all-in-one:42613ca\n' > "$HS/images"
+  printf 'wxnderlist-all-in-one:current\nwxnderlist-all-in-one:42613ca-pw1\n' > "$HS/images"
   mkdir -p "$MK/opt/wxnderlist/backups"
   cat > "$MK/opt/wxnderlist/wxnderlist.env" <<ENVF
 # Wxnderlist settings
@@ -948,14 +948,20 @@ reset_state
 ec=$(run_installer --non-interactive --id 150 --email admin@example.test); assert_exit 0 "$ec"
 assert_out "Container-IP: $CT_IP"
 assert_out "DNS im Container funktioniert"
-assert_out "Images gebaut: wxnderlist:42613ca + wxnderlist-all-in-one:42613ca"
+assert_out "Passwort-Login-Patch pw1 angewendet"
+assert_out "Images gebaut: wxnderlist:42613ca-pw1 + wxnderlist-all-in-one:42613ca-pw1"
 assert_out "Container gesund: /_health = 200"
 assert_out "Service wxnderlist aktiv"
 assert_out "Health: http://$CT_IP:4000/_health → 200"
 assert_out "Web-UI: http://$CT_IP:4000/sign_in → 200"
+assert_out "Lokaler Passwort-Login im Web aktiv"
 assert_out "Wxnderlist ist bereit!"
 assert_out "http://$CT_IP:4000"
-assert_out "Admin admin@example.test"
+assert_out "Anmeldung im Web (E-Mail + Passwort)"
+assert_out "E-Mail:    admin@example.test"
+assert_out "Passwort:"
+_admin_pw=$(cat "$MK/opt/wxnderlist/admin-password.txt" 2>/dev/null || true)
+assert_out "Passwort:  $_admin_pw"
 assert_out "sign_in/mocktoken123"
 assert_out "Status:     bash -c"
 assert_out "Update:     bash -c"
@@ -980,18 +986,27 @@ if bash -n "$MK/root/wxnderlist-inner.sh" 2>/dev/null; then pass "bash -n inner 
 if shellcheck -S warning "$MK/root/wxnderlist-inner.sh" >/dev/null 2>&1; then pass "shellcheck inner OK"; else fail "shellcheck inner meldet Warnungen"; fi
 
 t "Build-Aufrufe (Server + All-in-One, Tag current, Cleanup)"
-assert_docker 1 "docker (bk=1) build --build-arg GIT_SHA=42613ca -t wxnderlist:42613ca ."
-assert_docker 1 "build --build-arg SERVER=wxnderlist:42613ca -t wxnderlist-all-in-one:42613ca all-in-one"
-assert_docker 1 "tag wxnderlist-all-in-one:42613ca wxnderlist-all-in-one:current"
-assert_docker 1 "rmi wxnderlist:42613ca"
+assert_docker 1 "docker (bk=1) build --build-arg GIT_SHA=42613ca -t wxnderlist:42613ca-pw1 ."
+assert_docker 1 "build --build-arg SERVER=wxnderlist:42613ca-pw1 -t wxnderlist-all-in-one:42613ca-pw1 all-in-one"
+assert_docker 1 "tag wxnderlist-all-in-one:42613ca-pw1 wxnderlist-all-in-one:current"
+assert_docker 1 "rmi wxnderlist:42613ca-pw1"
 assert_docker 1 "builder prune"
 assert_docker 1 "exec wxnderlist /app/people add admin@example.test --admin"
 if /bin/grep -qxF "wxnderlist-all-in-one:current" "$HS/images"; then pass "Image current getaggt"; else fail "Image current fehlt"; fi
+if /bin/grep -qxF "wxnderlist-all-in-one:42613ca-pw1" "$HS/images"; then pass "Image-Tag 42613ca-pw1 bleibt für Build-Skip erhalten"; else fail "Image-Tag 42613ca-pw1 wurde gelöscht"; fi
 
 t "env-Datei: WX_HOST/WX_PORT, Modus 600, keine Secrets im Log"
 assert_file "$ENV_PATH"
 assert_fregex "$ENV_PATH" "^WX_HOST=${CT_IP}\$"
 assert_fregex "$ENV_PATH" "^WX_PORT=4000\$"
+assert_fregex "$ENV_PATH" "^WX_ADMIN_EMAIL=admin@example\.test\$"
+assert_fregex "$ENV_PATH" '^WX_ADMIN_PASSWORD_HASH=pbkdf2_sha256\$210000\$[0-9a-f]{32}\$[0-9a-f]{64}$'
+pw_mode=$(/bin/stat -c '%a' "$MK/opt/wxnderlist/admin-password.txt" 2>/dev/null || echo "?")
+if [[ "$pw_mode" == "600" ]]; then pass "admin-password.txt chmod 600"; else fail "admin-password.txt chmod 600 (ist $pw_mode)"; fi
+pw_val=$(head -n 1 "$MK/opt/wxnderlist/admin-password.txt" 2>/dev/null || true)
+if [[ ${#pw_val} -ge 12 ]]; then pass "Admin-Passwort generiert (${#pw_val} Zeichen)"; else fail "Admin-Passwort zu kurz (${#pw_val})"; fi
+assert_file "$MK/opt/wxnderlist/wxnderlist-password-login.patch"
+assert_fcontains "$MK/opt/wxnderlist/wxnderlist-password-login.patch" "password_sign_in"
 mode=$(/bin/stat -c '%a' "$ENV_PATH" 2>/dev/null || echo "?")
 if [[ "$mode" == "600" ]]; then pass "env chmod 600"; else fail "env chmod 600 (ist $mode)"; fi
 assert_file "$MK/opt/wxnderlist/current-version"
@@ -1030,13 +1045,14 @@ if [[ -d "$MK/opt/wxnderlist/backups" ]]; then pass "backups dir existiert"; els
 assert_file "$ADMIN_LINK_PATH"
 assert_fcontains "$ADMIN_LINK_PATH" "sign_in/mocktoken123"
 
-t "Install ohne --email: Hinweis auf people add, kein Link"
+t "Install ohne --email: Default-Admin admin@wxnderlist.local + E-Mail/Passwort in Summary"
 reset_state
 ec=$(run_installer --non-interactive --id 150); assert_exit 0 "$ec"
-assert_out "Ersten Admin anlegen (Pflicht"
-assert_out "docker exec wxnderlist /app/people add du@example.com --admin"
-assert_no_out "sign_in/mocktoken123"
-assert_no_file "$ADMIN_LINK_PATH"
+assert_fregex "$ENV_PATH" "^WX_ADMIN_EMAIL=admin@wxnderlist\.local\$"
+assert_out "E-Mail:    admin@wxnderlist.local"
+assert_out "Passwort:"
+assert_file "$MK/opt/wxnderlist/admin-password.txt"
+assert_file "$ADMIN_LINK_PATH"
 
 t "Install mit --port 4545"
 reset_state
@@ -1074,7 +1090,7 @@ assert_exit 0 "$ec"
 assert_fcontains "$HS/ct_160.create" "hostname wxnderlist"
 assert_fcontains "$HS/ct_160.create" "memory 3072"
 assert_fcontains "$HS/ct_160.create" "cores 2"
-assert_out "Admin env@example.test"
+assert_out "E-Mail:    env@example.test"
 
 t "Install: bestehender CT → Abbruch mit Update/Force-Hinweis"
 reset_state
@@ -1127,7 +1143,7 @@ touch "$HS/build_fail_buildkit"
 ec=$(run_installer --non-interactive); assert_exit 0 "$ec"
 assert_out "BuildKit im LXC fehlgeschlagen"
 assert_docker 1 "docker (bk=0) build --build-arg GIT_SHA=42613ca"
-assert_docker 1 "build --build-arg SERVER=wxnderlist:42613ca -t wxnderlist-all-in-one:42613ca all-in-one"
+assert_docker 1 "build --build-arg SERVER=wxnderlist:42613ca-pw1 -t wxnderlist-all-in-one:42613ca-pw1 all-in-one"
 
 t "Install: Build scheitert endgültig → Exit 1 + Build-Log + Diagnose"
 reset_state
@@ -1159,13 +1175,24 @@ after_hash=$(sha256sum "$ENV_PATH" | awk '{print $1}')
 if [[ "$before_hash" == "$after_hash" ]]; then pass "env-Datei unverändert (Hash gleich)"; else fail "env-Datei verändert"; fi
 assert_fcontains "$ENV_PATH" "SMTP_HOST=smtp.example.test"
 assert_docker 1 "tag wxnderlist-all-in-one:current wxnderlist-all-in-one:previous"
-assert_docker 1 "build --build-arg GIT_SHA=abc1234 -t wxnderlist:abc1234 ."
-assert_docker 1 "tag wxnderlist-all-in-one:abc1234 wxnderlist-all-in-one:current"
+assert_docker 1 "build --build-arg GIT_SHA=abc1234 -t wxnderlist:abc1234-pw1 ."
+assert_docker 1 "tag wxnderlist-all-in-one:abc1234-pw1 wxnderlist-all-in-one:current"
 assert_calls 1 "systemctl restart wxnderlist.service"
 assert_out "Update abgeschlossen"
 assert_out "http://$CT_IP:4000"
 assert_fcontains "$MK/opt/wxnderlist/current-version" "abc1234"
 assert_out "abc1234"
+
+t "Update: bestehender Admin aus admin-link.txt wird erkannt + Passwort ergänzt"
+seed_installed
+printf 'Added Demo Admin (legacy@example.test) as an admin.\nSend this link to legacy@example.test. It can be used once and expires after two days.\nhttp://10.120.5.42:4000/sign_in/oldtoken\n' > "$ADMIN_LINK_PATH"
+echo "abc1234" > "$HS/update_sha"
+ec=$(run_installer --update); assert_exit 0 "$ec"
+assert_fregex "$ENV_PATH" "^WX_ADMIN_EMAIL=legacy@example\.test\$"
+assert_fregex "$ENV_PATH" '^WX_ADMIN_PASSWORD_HASH=pbkdf2_sha256\$210000\$[0-9a-f]{32}\$[0-9a-f]{64}$'
+assert_file "$MK/opt/wxnderlist/admin-password.txt"
+assert_out "E-Mail:    legacy@example.test"
+assert_out "Passwort:"
 
 t "Update: gestoppter CT wird gestartet"
 seed_installed
