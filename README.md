@@ -309,6 +309,12 @@ iOS-„Zum Home-Bildschirm“-Web-Clip, der volle Install-Prompt erst hinter HTT
   0 4xx/5xx, Manifest/Icons 200, `sw.js` 404).
 - **Verifikation des Installers:** `GET /sign_in` 200 mit Passwortfeld, `systemctl is-active`
   aktiv, `/_health` 200; Installer-Log auf dem Host wird root-only (`chmod 600`) angelegt.
+- **Veröffentlichter One-Liner** (Commit `1573b07`; Raw-URL HTTP 200, SHA-256
+  `f91e652f…` identisch mit lokal): Update auf CT 100 mit vollem Commit `2c1bc2e3…` → Image-Tag
+  `2c1bc2e-pw1` vorhanden, Build übersprungen, Patch erneut angewendet, Neustart, `/_health` 200
+  `OK 2c1bc2e`, Summary zeigt erneut `E-Mail: admin@example.com` + dasselbe Passwort (Datei
+  `admin-password.txt` bleibt erhalten), Passwort-Login im Browser weiter grün, Installer-Log
+  `/tmp/wxnderlist-installer-*.log` mit `chmod 600`.
 
 ## Kredit
 
