@@ -127,8 +127,9 @@ Der Link ist **2 Tage gültig und einmal nutzbar**. Im Web gibt es unter **Setti
 
 **Apps & CLI verbinden:**
 
-- iPhone/iPad/Mac: **„Use another server…“** wählen und `http://<CT-IP>:4000` eintragen;
-  oder den Sign-in-Link auf dem Gerät öffnen.
+- **iPhone/iPad-App:** App Store – siehe [iPhone-/iPad-App verbinden](#iphone-ipad-app-verbinden).
+- **Mac-App:** Download unter https://wxnderlist.app (macOS 26 oder neuer); dort ebenfalls
+  **„Use another server…“** bzw. Settings ▸ Account ▸ **Server** wählen.
 - CLI `wx` (Linux/macOS): `wx login --link "<sign-in-link>"` (Binary:
   `https://github.com/myobie/wxnderlist/releases/latest`).
 - MCP für AI-Assistenten: `http://<CT-IP>:4000/mcp` (siehe Upstream
@@ -144,6 +145,52 @@ trotzdem; weitere Personen nutzen diese Links. Für E-Mail-Codes und Benachricht
 ```bash
 pct exec <CT-ID> -- systemctl restart wxnderlist
 ```
+
+## iPhone-/iPad-App verbinden
+
+Die offizielle **Wxnderlist-App für iPhone und iPad** gibt es im App Store und als TestFlight-Beta:
+
+- **App Store:** https://apps.apple.com/app/wxnderlist/id6844573358
+- **TestFlight-Beta** (neuere Versionen früher): https://wxnderlist.app/beta
+  (Beitritt über https://testflight.apple.com/join/ZURPxhJG)
+- Voraussetzung laut Upstream-Projekt: **iOS/iPadOS 26** oder neuer.
+
+**Mit dem eigenen Server verbinden:**
+
+1. App installieren und öffnen.
+2. Auf dem Anmeldebildschirm **„Use another server…“** wählen und die Serveradresse
+   eintragen, z. B. `http://<CT-IP>:4000` (im LAN z. B. `http://10.120.1.12:4000`).
+   Bei einem Hostnamen immer mit `http://` beginnen, wenn kein HTTPS eingerichtet ist.
+   Ist die App bereits woanders angemeldet: **Settings ▸ Account ▸ Server** bzw.
+   **„Sign In to Another Server…“** – das meldet zuerst ab, die Listen auf dem alten Server
+   bleiben erhalten.
+3. Da auf einem Self-Hosted-Server niemand sich selbst registrieren kann, muss die Person
+   angelegt sein. Einen **Einmal-Sign-in-Link** (2 Tage gültig, einmal nutzbar) erzeugst du
+   auf dem Proxmox-Host:
+
+   ```bash
+   # Admin (bzw. bestehende Person):
+   pct exec <CT-ID> -- docker exec wxnderlist /app/people link du@example.com
+   # Neue Person anlegen (gibt direkt einen Link aus):
+   pct exec <CT-ID> -- docker exec wxnderlist /app/people add ann@example.com --name "Ann"
+   ```
+
+   Der Link steht auch im Container unter `/opt/wxnderlist/admin-link.txt` (Admin) bzw. in
+   der Installer-Summary. Öffne ihn auf dem iPhone: **„Open in the Wxnderlist App“** wählen
+   (alternativ im Safari-Kontext „Sign In“). Danach ist die App mit dem Server verbunden.
+4. **Alternative ohne Link:** Im bereits angemeldeten Web unter **Settings ▸ Account ▸
+   Add a Device** einen **QR-Code/Code** erzeugen und in der App eingeben.
+
+> **Hinweis:** Der lokale **E-Mail+Passwort-Login gilt nur für die Web-Oberfläche**. Die
+> iPhone-/iPad-App nutzt den Upstream-Login per Einmal-Sign-in-Link bzw. Geräte-Code. Für den
+> Admin funktioniert der Link genauso; weitere Personen bekommen ihren Link über
+> `people add`/`people link` oder Einladung in Settings ▸ People.
+
+**Netzwerk:** Im vertrauenswürdigen LAN funktioniert `http://<CT-IP>:4000` (auch in den Apps).
+Für Zugriff von unterwegs **kein HTTP ins Internet öffnen**, sondern HTTPS/Tailscale nutzen
+(siehe [HTTPS & Reverse-Proxy](#https--reverse-proxy)); die Serveradresse in der App dann mit
+`https://…` eintragen. Nach einem Serveradress-/HTTPS-Wechsel muss man sich auf den Geräten neu
+anmelden.
 
 ## Verwaltung (auf dem Proxmox-Host)
 
